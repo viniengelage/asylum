@@ -4,6 +4,23 @@
    "authors": [
     "Ricardo Ara\u00fajo <nricardoba@gmail.com>"
    ],
+   "description": "A dark theme featuring a neutral carbon-black UI and One Dark-inspired syntax.",
+   "download_count": 0,
+   "id": "max-theme",
+   "name": "Max Theme",
+   "provides": [
+    "themes"
+   ],
+   "published_at": "2026-12-05T13:08:18Z",
+   "repository": "https://github.com/nricardoba/zed-max-theme",
+   "schema_version": 1,
+   "version": "0.1.1",
+   "wasm_api_version": null
+  },
+  {
+   "authors": [
+    "Ricardo Ara\u00fajo <nricardoba@gmail.com>"
+   ],
    "description": "A dark theme with syntax inspired by One Dark.",
    "download_count": 0,
    "id": "max-theme",

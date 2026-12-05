@@ -1,0 +1,21 @@
+{
+ "data": [
+  {
+   "authors": [
+    "ZZZ Nano Theme Contributors"
+   ],
+   "description": "A minimalist color theme with Volt Green dark and Klein Blue light variants.",
+   "download_count": 0,
+   "id": "zzz-nano-theme",
+   "name": "ZZZ Nano Theme",
+   "provides": [
+    "themes"
+   ],
+   "published_at": "2026-12-05T13:09:01Z",
+   "repository": "https://github.com/lizyoko9/zzz-nano-theme",
+   "schema_version": 1,
+   "version": "1.1.0",
+   "wasm_api_version": null
+  }
+ ]
+}

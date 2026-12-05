@@ -4,6 +4,23 @@
    "authors": [
     "Hoang"
    ],
+   "description": "Warm\u2013cool themes: Ember Tide (night blue), Light, Graphite and Neon, each with a No Italic version.",
+   "download_count": 0,
+   "id": "ember-tide-theme",
+   "name": "Ember Tide",
+   "provides": [
+    "themes"
+   ],
+   "published_at": "2026-12-05T13:07:50Z",
+   "repository": "https://github.com/23hoanggg/ember-tide-theme",
+   "schema_version": 1,
+   "version": "1.4.1",
+   "wasm_api_version": null
+  },
+  {
+   "authors": [
+    "Hoang"
+   ],
    "description": "A warm\u2013cool dark theme: deep night background, ember coral and amber, tide blue and teal.",
    "download_count": 0,
    "id": "ember-tide-theme",
