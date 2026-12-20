@@ -2,8 +2,12 @@
 //! put on screen itself, so they go away again once it is done with them.
 
 use collections::HashMap;
-use gpui::{App, EntityId, Global};
-use std::time::{Duration, Instant};
+use gpui::{AnyElement, App, EntityId, Global, IntoElement as _, SharedString, Window};
+use i18n::t;
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 /// How long a tab the agent opened stays after it finishes with the dock.
 pub const AGENT_DOCK_LINGER: Duration = Duration::from_secs(30);
@@ -14,10 +18,22 @@ pub enum AgentDockState {
     WaitingForYou,
 }
 
-#[derive(Clone, Debug, Default)]
+pub type AgentDockCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// What one agent thread is doing with a dock, and how the dock reaches the thread.
+#[derive(Clone)]
+pub struct AgentDockUse {
+    pub state: AgentDockState,
+    /// The running tool's label, e.g. "Consultou cobrancas".
+    pub detail: SharedString,
+    pub stop: AgentDockCallback,
+    pub show_thread: AgentDockCallback,
+}
+
+#[derive(Clone, Default)]
 struct DockUse {
     /// What each agent thread is doing with the dock.
-    by_thread: HashMap<EntityId, AgentDockState>,
+    by_thread: HashMap<EntityId, AgentDockUse>,
     finished_at: Option<Instant>,
     /// The dock wasn't on screen when the agent reached for it.
     shown_by_agent: bool,
@@ -25,18 +41,16 @@ struct DockUse {
 }
 
 impl DockUse {
-    fn state(&self) -> Option<AgentDockState> {
-        if self
-            .by_thread
+    /// The use the dock shows: a thread waiting for the user wins over one working.
+    fn current(&self) -> Option<&AgentDockUse> {
+        self.by_thread
             .values()
-            .any(|state| *state == AgentDockState::WaitingForYou)
-        {
-            Some(AgentDockState::WaitingForYou)
-        } else if self.by_thread.is_empty() {
-            None
-        } else {
-            Some(AgentDockState::Using)
-        }
+            .find(|dock_use| dock_use.state == AgentDockState::WaitingForYou)
+            .or_else(|| self.by_thread.values().next())
+    }
+
+    fn state(&self) -> Option<AgentDockState> {
+        self.current().map(|dock_use| dock_use.state)
     }
 }
 
@@ -67,6 +81,43 @@ pub fn agent_dock_state(panel_name: &str, cx: &App) -> Option<AgentDockState> {
         .docks
         .get(panel_name)?
         .state()
+}
+
+pub fn agent_dock_use(panel_name: &str, cx: &App) -> Option<AgentDockUse> {
+    cx.try_global::<AgentDockActivity>()?
+        .docks
+        .get(panel_name)?
+        .current()
+        .cloned()
+}
+
+/// The violet banner at the top of a dock the agent is using, saying what it does, with Parar
+/// and Ver na thread. `None` while the agent isn't using the dock.
+pub fn agent_dock_banner(
+    panel_name: &str,
+    dock_name: SharedString,
+    cx: &App,
+) -> Option<AnyElement> {
+    let dock_use = agent_dock_use(panel_name, cx)?;
+    let title = match dock_use.state {
+        AgentDockState::Using => t!("workspace.agent_dock.using", dock = dock_name),
+        AgentDockState::WaitingForYou => t!("workspace.agent_dock.waiting", dock = dock_name),
+    };
+    let stop = dock_use.stop.clone();
+    let show_thread = dock_use.show_thread.clone();
+    Some(
+        ui::AgentActivityBanner::new(SharedString::from(format!(
+            "agent-dock-banner-{panel_name}"
+        )))
+        .title(title)
+        .detail(dock_use.detail)
+        .waiting(dock_use.state == AgentDockState::WaitingForYou)
+        .stop_label(t!("workspace.agent_dock.stop"))
+        .show_thread_label(t!("workspace.agent_dock.show_thread"))
+        .on_stop(move |window, cx| stop(window, cx))
+        .on_show_thread(move |window, cx| show_thread(window, cx))
+        .into_any_element(),
+    )
 }
 
 /// Called when the agent shows a dock. `was_shown` says whether it was on screen already, in
@@ -103,17 +154,38 @@ pub fn note_user_opened_dock(panel_name: &str, cx: &mut App) {
 /// thread, so the caller knows to come back after [`AGENT_DOCK_LINGER`].
 pub fn set_thread_dock_states(
     thread: EntityId,
-    states: &HashMap<&'static str, AgentDockState>,
+    states: &HashMap<&'static str, AgentDockUse>,
     now: Instant,
     cx: &mut App,
 ) -> bool {
+    // The thread calls this on every change, streamed text included; touching the global only
+    // when something changed keeps the tabs from redrawing for nothing.
+    let unchanged = |activity: &AgentDockActivity| {
+        let same = |known: Option<&AgentDockUse>, new: Option<&AgentDockUse>| match (known, new) {
+            (None, None) => true,
+            (Some(known), Some(new)) => known.state == new.state && known.detail == new.detail,
+            _ => false,
+        };
+        activity
+            .docks
+            .iter()
+            .all(|(panel_name, dock)| same(dock.by_thread.get(&thread), states.get(panel_name)))
+            && states
+                .keys()
+                .all(|panel_name| activity.docks.contains_key(panel_name))
+    };
+    match cx.try_global::<AgentDockActivity>() {
+        Some(activity) if unchanged(activity) => return false,
+        None if states.is_empty() => return false,
+        _ => {}
+    }
     let activity = cx.default_global::<AgentDockActivity>();
     let mut some_finished = false;
     for (panel_name, dock) in activity.docks.iter_mut() {
         let was_used = dock.state().is_some();
         match states.get(panel_name) {
-            Some(state) => {
-                dock.by_thread.insert(thread, *state);
+            Some(dock_use) => {
+                dock.by_thread.insert(thread, dock_use.clone());
             }
             None => {
                 dock.by_thread.remove(&thread);
@@ -126,10 +198,10 @@ pub fn set_thread_dock_states(
             some_finished = true;
         }
     }
-    for (panel_name, state) in states {
+    for (panel_name, dock_use) in states {
         if !activity.docks.contains_key(panel_name) {
             let mut dock = DockUse::default();
-            dock.by_thread.insert(thread, *state);
+            dock.by_thread.insert(thread, dock_use.clone());
             activity.docks.insert(panel_name, dock);
         }
     }
@@ -164,6 +236,15 @@ pub fn take_expired_docks(now: Instant, cx: &mut App) -> Vec<&'static str> {
 mod tests {
     use super::*;
 
+    fn dock_use(state: AgentDockState) -> AgentDockUse {
+        AgentDockUse {
+            state,
+            detail: "Consultou cobrancas".into(),
+            stop: Rc::new(|_, _| {}),
+            show_thread: Rc::new(|_, _| {}),
+        }
+    }
+
     #[test]
     fn a_tab_the_agent_opened_goes_30_seconds_after_it_finishes() {
         let finished = Instant::now();
@@ -181,8 +262,9 @@ mod tests {
             let first = EntityId::from(1_u64);
             let second = EntityId::from(2_u64);
             let start = Instant::now();
-            let using = HashMap::from_iter([("DatabasePanel", AgentDockState::Using)]);
-            let waiting = HashMap::from_iter([("DatabasePanel", AgentDockState::WaitingForYou)]);
+            let using = HashMap::from_iter([("DatabasePanel", dock_use(AgentDockState::Using))]);
+            let waiting =
+                HashMap::from_iter([("DatabasePanel", dock_use(AgentDockState::WaitingForYou))]);
 
             assert!(!set_thread_dock_states(first, &using, start, cx));
             note_agent_showed_dock("DatabasePanel", false, cx);
@@ -224,7 +306,7 @@ mod tests {
         cx.update(|cx| {
             let thread = EntityId::from(1_u64);
             let start = Instant::now();
-            let using = HashMap::from_iter([("ApiPanel", AgentDockState::Using)]);
+            let using = HashMap::from_iter([("ApiPanel", dock_use(AgentDockState::Using))]);
             set_thread_dock_states(thread, &using, start, cx);
             note_agent_showed_dock("ApiPanel", false, cx);
             note_user_opened_dock("ApiPanel", cx);

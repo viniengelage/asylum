@@ -9263,6 +9263,28 @@ impl ThreadView {
     /// agent, and hides the tabs the agent opened once it has been done with them for a while.
     fn sync_agent_docks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut states = collections::HashMap::default();
+        let this = cx.weak_entity();
+        let stop: workspace::agent_dock_activity::AgentDockCallback = Rc::new({
+            let this = this.clone();
+            move |_, cx| {
+                this.update(cx, |this, cx| this.cancel_generation(cx))
+                    .log_err();
+            }
+        });
+        let show_thread: workspace::agent_dock_activity::AgentDockCallback = Rc::new({
+            let workspace = self.workspace.clone();
+            move |window, cx| {
+                workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.focus_panel::<crate::AgentPanel>(window, cx);
+                    })
+                    .log_err();
+                if let Some(this) = this.upgrade() {
+                    let focus_handle = this.read(cx).focus_handle(cx);
+                    window.focus(&focus_handle, cx);
+                }
+            }
+        });
         for entry in self.thread.read(cx).entries().iter().rev() {
             let tool_call = match entry {
                 AgentThreadEntry::UserMessage(_) => break,
@@ -9286,9 +9308,23 @@ impl ThreadView {
             else {
                 continue;
             };
-            let current = states.entry(panel_name).or_insert(state);
-            if state == workspace::agent_dock_activity::AgentDockState::WaitingForYou {
-                *current = state;
+            let detail = SharedString::from(tool_call.label.read(cx).source().trim().to_owned());
+            let replaces = states.get(panel_name).is_none_or(
+                |current: &workspace::agent_dock_activity::AgentDockUse| {
+                    state == workspace::agent_dock_activity::AgentDockState::WaitingForYou
+                        && current.state != state
+                },
+            );
+            if replaces {
+                states.insert(
+                    panel_name,
+                    workspace::agent_dock_activity::AgentDockUse {
+                        state,
+                        detail,
+                        stop: stop.clone(),
+                        show_thread: show_thread.clone(),
+                    },
+                );
             }
         }
         let some_finished = workspace::agent_dock_activity::set_thread_dock_states(

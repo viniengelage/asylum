@@ -180,3 +180,151 @@ impl RenderOnce for AgentMark {
             })
     }
 }
+
+type BannerHandler = Box<dyn Fn(&mut Window, &mut App) + 'static>;
+
+/// The violet band at the top of a dock the agent is using: its face, what it is doing, and
+/// buttons to stop it or see it in the thread. Amber while it waits for the user.
+#[derive(IntoElement)]
+pub struct AgentActivityBanner {
+    id: ElementId,
+    title: SharedString,
+    detail: Option<SharedString>,
+    waiting: bool,
+    stop_label: SharedString,
+    show_thread_label: SharedString,
+    on_stop: Option<BannerHandler>,
+    on_show_thread: Option<BannerHandler>,
+}
+
+impl AgentActivityBanner {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            title: SharedString::default(),
+            detail: None,
+            waiting: false,
+            stop_label: SharedString::default(),
+            show_thread_label: SharedString::default(),
+            on_stop: None,
+            on_show_thread: None,
+        }
+    }
+
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = title.into();
+        self
+    }
+
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        let detail = detail.into();
+        self.detail = (!detail.is_empty()).then_some(detail);
+        self
+    }
+
+    pub fn waiting(mut self, waiting: bool) -> Self {
+        self.waiting = waiting;
+        self
+    }
+
+    pub fn stop_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.stop_label = label.into();
+        self
+    }
+
+    pub fn show_thread_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.show_thread_label = label.into();
+        self
+    }
+
+    pub fn on_stop(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_stop = Some(Box::new(handler));
+        self
+    }
+
+    pub fn on_show_thread(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_show_thread = Some(Box::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for AgentActivityBanner {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let tint = if self.waiting {
+            Color::Warning.color(cx)
+        } else {
+            agent_violet()
+        };
+        let state = if self.waiting {
+            AgentMarkState::WaitingForYou
+        } else {
+            AgentMarkState::Ready
+        };
+        let stop_id = ElementId::from((self.id.clone(), "stop"));
+        let show_id = ElementId::from((self.id.clone(), "show-thread"));
+        let mark_id = ElementId::from((self.id.clone(), "mark"));
+        h_flex()
+            .id(self.id)
+            .flex_none()
+            .m_2()
+            .px_3()
+            .py_2()
+            .gap_3()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(tint.opacity(0.45))
+            .bg(tint.opacity(0.12))
+            .child(AgentMark::new(mark_id, AgentMarkSize::Message).state(state))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        Label::new(self.title)
+                            .size(LabelSize::Small)
+                            .weight(gpui::FontWeight::SEMIBOLD)
+                            .truncate(),
+                    )
+                    .when_some(self.detail, |this, detail| {
+                        this.child(
+                            Label::new(detail)
+                                .size(LabelSize::XSmall)
+                                .color(Color::Custom(tint))
+                                .truncate(),
+                        )
+                    }),
+            )
+            .when_some(self.on_stop, |this, on_stop| {
+                this.child(
+                    h_flex()
+                        .id(stop_id)
+                        .flex_none()
+                        .h(px(26.))
+                        .px_2()
+                        .rounded(px(7.))
+                        .cursor_pointer()
+                        .hover(|this| this.bg(colors.element_hover))
+                        .child(Label::new(self.stop_label).size(LabelSize::Small))
+                        .on_click(move |_, window, cx| on_stop(window, cx)),
+                )
+            })
+            .when_some(self.on_show_thread, |this, on_show_thread| {
+                this.child(
+                    h_flex()
+                        .id(show_id)
+                        .flex_none()
+                        .h(px(26.))
+                        .px_2()
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(colors.border_variant)
+                        .bg(colors.element_background)
+                        .cursor_pointer()
+                        .hover(|this| this.bg(colors.element_hover))
+                        .child(Label::new(self.show_thread_label).size(LabelSize::Small))
+                        .on_click(move |_, window, cx| on_show_thread(window, cx)),
+                )
+            })
+    }
+}

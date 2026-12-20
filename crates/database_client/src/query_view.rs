@@ -203,6 +203,8 @@ struct Executed {
 }
 
 pub struct SqlQueryView {
+    /// The agent wrote SQL here, so the tab carries its mark.
+    touched_by_agent: bool,
     workspace: WeakEntity<Workspace>,
     project_id: EntityId,
     window: AnyWindowHandle,
@@ -332,6 +334,7 @@ impl SqlQueryView {
             }),
         ];
         let mut this = Self {
+            touched_by_agent: false,
             workspace,
             project_id: project.entity_id(),
             window: window.window_handle(),
@@ -433,6 +436,8 @@ impl SqlQueryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> usize {
+        self.touched_by_agent = true;
+        cx.emit(ItemEvent::UpdateTab);
         self.editor.update(cx, |editor, cx| {
             let text = editor.text(cx);
             let cursor = editor
@@ -2163,8 +2168,15 @@ impl Item for SqlQueryView {
     }
 
     fn tab_content(&self, params: TabContentParams, _window: &Window, cx: &App) -> AnyElement {
-        Label::new(self.tab_content_text(0, cx))
-            .color(params.text_color())
+        h_flex()
+            .gap_1()
+            .when(self.touched_by_agent, |this| {
+                this.child(ui::AgentMark::new(
+                    "sql-tab-agent-mark",
+                    ui::AgentMarkSize::Tab,
+                ))
+            })
+            .child(Label::new(self.tab_content_text(0, cx)).color(params.text_color()))
             .into_any_element()
     }
 

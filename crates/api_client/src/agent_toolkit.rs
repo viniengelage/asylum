@@ -430,7 +430,7 @@ fn reveal_request(
             let was_shown = workspace.panel_is_shown("ApiPanel", cx);
             workspace::agent_dock_activity::note_agent_showed_dock("ApiPanel", was_shown, cx);
             workspace.open_panel::<ApiPanel>(window, cx);
-            request_view::show(
+            let view = request_view::show(
                 workspace,
                 collection,
                 operation_key,
@@ -439,6 +439,10 @@ fn reveal_request(
                 window,
                 cx,
             );
+            view.update(cx, |view, cx| {
+                view.sent_by_agent = true;
+                cx.notify();
+            });
         })
     })
 }

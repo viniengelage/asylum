@@ -78,6 +78,8 @@ const MAX_REQUEST_CARD_HEIGHT: Pixels = px(380.);
 struct DraggedResponseDivider;
 
 pub struct ApiRequestView {
+    /// The agent sent this request, so the tab carries its mark.
+    pub(crate) sent_by_agent: bool,
     workspace: WeakEntity<Workspace>,
     collection: Entity<Collection>,
     pub(crate) operation_key: String,
@@ -443,6 +445,7 @@ impl ApiRequestView {
         set_json_language(&languages, &response_editor, cx);
 
         let mut this = Self {
+            sent_by_agent: false,
             workspace,
             collection: collection.clone(),
             operation_key,
@@ -3319,6 +3322,12 @@ impl Item for ApiRequestView {
             .unwrap_or_default();
         h_flex()
             .gap_1p5()
+            .when(self.sent_by_agent, |this| {
+                this.child(ui::AgentMark::new(
+                    "request-tab-agent-mark",
+                    ui::AgentMarkSize::Tab,
+                ))
+            })
             .child(method_label(&method, cx))
             .child(
                 Label::new(self.tab_content_text(0, cx))
@@ -3371,7 +3380,7 @@ pub fn open(
                 true,
                 window,
                 cx,
-            )
+            );
         })
         .log_err();
 }
@@ -3386,7 +3395,7 @@ pub(crate) fn show(
     focus: bool,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) {
+) -> Entity<ApiRequestView> {
     let saved_id = saved.as_ref().map(|(id, _, _)| id.clone());
     let existing = workspace.items_of_type::<ApiRequestView>(cx).find(|view| {
         let view = view.read(cx);
@@ -3396,7 +3405,7 @@ pub(crate) fn show(
     });
     if let Some(existing) = existing {
         workspace.activate_item(&existing, true, focus, window, cx);
-        return;
+        return existing;
     }
     let languages = workspace.app_state().languages.clone();
     let workspace_handle = workspace.weak_handle();
@@ -3411,5 +3420,6 @@ pub(crate) fn show(
             cx,
         )
     });
-    workspace.add_item_to_active_pane(Box::new(view), None, focus, window, cx);
+    workspace.add_item_to_active_pane(Box::new(view.clone()), None, focus, window, cx);
+    view
 }

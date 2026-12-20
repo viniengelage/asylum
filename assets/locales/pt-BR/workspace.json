@@ -56,5 +56,9 @@
   "toolkit.settings.display_inline": "Inline",
   "toolkit.settings.display_menu": "Menu",
   "toolkit.show_as_menu": "Mostrar como menu",
-  "toolkit.title": "Toolkit"
+  "toolkit.title": "Toolkit",
+  "agent_dock.using": "O agente está usando o {dock}",
+  "agent_dock.waiting": "O agente espera você confirmar na thread",
+  "agent_dock.stop": "Parar",
+  "agent_dock.show_thread": "Ver na thread"
 }

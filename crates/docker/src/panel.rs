@@ -81,6 +81,9 @@ impl DockerPanel {
             editor
         });
         let subscriptions = vec![
+            cx.observe_global::<workspace::agent_dock_activity::AgentDockActivity>(|_, cx| {
+                cx.notify()
+            }),
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.subscribe(&store, |this, _, event, cx| match event {
                 StoreEvent::ContainersChanged => this.regroup(cx),
@@ -2306,6 +2309,11 @@ impl Render for DockerPanel {
                     this.confirm_remove(container, window, cx)
                 })
             }))
+            .children(workspace::agent_dock_activity::agent_dock_banner(
+                "DockerPanel",
+                "Docker".into(),
+                cx,
+            ))
             .child(self.render_engine(cx))
             .child(
                 div()

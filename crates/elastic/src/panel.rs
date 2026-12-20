@@ -188,7 +188,11 @@ impl ElasticPanel {
             InputField::new(window, cx, &t!("elastic.panel.filter_placeholder"))
                 .start_icon(IconName::MagnifyingGlass)
         });
-        let mut subscriptions = Vec::new();
+        let mut subscriptions = vec![
+            cx.observe_global::<workspace::agent_dock_activity::AgentDockActivity>(|_, cx| {
+                cx.notify()
+            }),
+        ];
         {
             let editor = filter_input.read(cx).editor().clone();
             let this = cx.weak_entity();
@@ -1922,6 +1926,11 @@ impl Render for ElasticPanel {
                     this.new_query(None, false, window, cx)
                 }),
             )
+            .children(workspace::agent_dock_activity::agent_dock_banner(
+                "ElasticPanel",
+                "Elastic".into(),
+                cx,
+            ))
             .child(content)
     }
 }
