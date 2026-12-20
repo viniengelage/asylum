@@ -313,5 +313,6 @@
   "toolkit.name": "Database",
   "toolkit.query_title": "Queried the database",
   "toolkit.short_name": "Database",
-  "toolkit.write_query_title": "Wrote the query"
+  "toolkit.write_query_title": "Wrote the query",
+  "toolkit.connections_title": "Read the database connections"
 }

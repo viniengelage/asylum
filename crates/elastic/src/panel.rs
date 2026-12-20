@@ -188,7 +188,11 @@ impl ElasticPanel {
             InputField::new(window, cx, &t!("elastic.panel.filter_placeholder"))
                 .start_icon(IconName::MagnifyingGlass)
         });
-        let mut subscriptions = Vec::new();
+        let mut subscriptions = vec![
+            cx.observe_global::<workspace::agent_dock_activity::AgentDockActivity>(|_, cx| {
+                cx.notify()
+            }),
+        ];
         {
             let editor = filter_input.read(cx).editor().clone();
             let this = cx.weak_entity();
@@ -268,6 +272,10 @@ impl ElasticPanel {
 
     pub fn active(&self) -> Option<&Active> {
         self.active.as_ref()
+    }
+
+    pub(crate) fn is_loaded(&self) -> bool {
+        self.loaded
     }
 
     pub fn session(&self) -> Option<Arc<Session>> {
@@ -1085,13 +1093,9 @@ impl ElasticPanel {
                                         Color::Accent.color(cx).opacity(0.12)
                                     })
                                     .child(
-                                        Icon::new(IconName::LogSearch)
-                                            .size(IconSize::Small)
-                                            .color(if failed {
-                                                Color::Error
-                                            } else {
-                                                Color::Accent
-                                            }),
+                                        Icon::new(IconName::LogSearch).size(IconSize::Small).color(
+                                            if failed { Color::Error } else { Color::Accent },
+                                        ),
                                     ),
                             )
                             .child(
@@ -1922,6 +1926,11 @@ impl Render for ElasticPanel {
                     this.new_query(None, false, window, cx)
                 }),
             )
+            .children(workspace::agent_dock_activity::agent_dock_banner(
+                "ElasticPanel",
+                "Elastic".into(),
+                cx,
+            ))
             .child(content)
     }
 }

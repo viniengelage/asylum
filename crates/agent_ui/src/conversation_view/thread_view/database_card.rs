@@ -60,9 +60,15 @@ pub(super) fn database_card(tool_call: &ToolCall) -> Option<DatabaseCard> {
                 .to_owned();
             // Only the panel's own errors get a card, since the user has to act on them; a SQL
             // error is the model's to fix and it usually retries.
-            message
-                .contains("painel Banco")
-                .then_some(DatabaseCard::NotConnected { message })
+            let needs_the_user = [
+                "painel Banco",
+                "no Banco",
+                "conectar em",
+                "não respondeu em",
+            ]
+            .iter()
+            .any(|phrase| message.contains(phrase));
+            needs_the_user.then_some(DatabaseCard::NotConnected { message })
         }
         _ => None,
     }
@@ -729,6 +735,22 @@ impl ThreadView {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let accent = cx.theme().colors().border_focused;
+        // The tool says so when the project has no saved connection: there is nothing to
+        // connect to, so the card asks for one instead of showing the tool's error.
+        let no_saved_connection = message.contains("conexão de banco salva");
+        let (title, detail, action) = if no_saved_connection {
+            (
+                t!("agent_ui.database_card.no_saved_connection"),
+                t!("agent_ui.database_card.no_saved_connection_hint"),
+                t!("agent_ui.database_card.add_connection"),
+            )
+        } else {
+            (
+                t!("agent_ui.database_card.not_connected"),
+                message.into(),
+                t!("agent_ui.database_card.connect_in_panel"),
+            )
+        };
         vec![
             h_flex()
                 .w_full()
@@ -749,12 +771,12 @@ impl ThreadView {
                         .min_w_0()
                         .gap_1()
                         .child(
-                            Label::new(t!("agent_ui.database_card.not_connected"))
+                            Label::new(title)
                                 .size(LabelSize::Small)
                                 .weight(gpui::FontWeight::SEMIBOLD),
                         )
                         .child(
-                            Label::new(message)
+                            Label::new(detail)
                                 .size(LabelSize::XSmall)
                                 .color(Color::Muted),
                         )
@@ -774,7 +796,7 @@ impl ThreadView {
                                             .color(Color::Accent),
                                     )
                                     .child(
-                                        Label::new(t!("agent_ui.database_card.connect_in_panel"))
+                                        Label::new(action)
                                             .size(LabelSize::XSmall)
                                             .weight(gpui::FontWeight::MEDIUM)
                                             .color(Color::Accent),

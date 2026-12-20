@@ -29,7 +29,8 @@ pub struct DatabaseWriteGuard(
 
 impl Global for DatabaseWriteGuard {}
 
-/// Read the schema of the Postgres database the user has connected in the Banco panel.
+/// Read the schema of the Postgres database connected in the Banco panel. If the dock is closed
+/// or not connected, it opens and connects to the connection used last by itself.
 ///
 /// Without `table`, lists every schema with its tables and views and their estimated row
 /// counts. With `table` (`users` or `public.users`), returns that table's columns with types,
@@ -37,8 +38,8 @@ impl Global for DatabaseWriteGuard {}
 /// CREATE TABLE statement rebuilt from the catalog.
 ///
 /// This only reads the catalog; to read the data, use `database_query`. Use it before writing
-/// or running SQL against the user's database so table and column names are right. If no
-/// database is connected, tell the user to connect one in the Banco panel.
+/// or running SQL against the user's database so table and column names are right. If the
+/// project has no saved connection, tell the user to add one in the Banco panel.
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct DatabaseSchemaToolInput {
     /// A table or view to describe, optionally schema-qualified. Leave empty to list them all.

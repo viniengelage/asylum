@@ -5995,6 +5995,14 @@ impl AgentPanel {
             VisibleSurface::Uninitialized => Label::new("Agent").truncate().into_any_element(),
         };
 
+        let agent_mark = match self.visible_surface() {
+            VisibleSurface::AgentThread(conversation_view) => conversation_view
+                .read(cx)
+                .root_thread_view()
+                .map(|thread_view| thread_view.read(cx).agent_mark_state(cx)),
+            _ => None,
+        };
+
         h_flex()
             .id("thread-title")
             .key_context("TitleEditor")
@@ -6002,7 +6010,15 @@ impl AgentPanel {
             .w_full()
             .min_w_0()
             .max_w_full()
+            .gap_2()
             .overflow_x_hidden()
+            .when_some(agent_mark, |this, (state, badge)| {
+                this.child(
+                    ui::AgentMark::new("thread-agent-mark", ui::AgentMarkSize::Message)
+                        .state(state)
+                        .badge(badge),
+                )
+            })
             .child(content)
             .when(self.should_show_title_edit(window, cx), |this| {
                 this.cursor_text()

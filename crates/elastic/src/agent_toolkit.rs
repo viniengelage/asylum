@@ -7,7 +7,7 @@ use crate::{
     client::TimeRange,
     esql,
     mask::mask,
-    panel::{Session, panel_for},
+    panel::{ActiveState, ElasticPanel, Session, panel_for},
     query_view,
     results::{Rows, display},
     trace_view,
@@ -15,16 +15,21 @@ use crate::{
 use anyhow::{Context as _, anyhow};
 use chrono::Utc;
 use collections::HashMap;
-use gpui::{App, AppContext as _, Entity, Global, Task, Window};
+use gpui::{App, AppContext as _, Entity, Global, Task, Window, WindowHandle};
 use i18n::t;
 use project::Project;
 use schemars::JsonSchema;
 use serde::Deserialize;
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use task_agents::{
     ElasticColumn, ElasticConnectionInfo, ElasticQueryResult, ElasticTraceResult, ElasticTraceSpan,
     LogMention, LogSource, ToolAccess, Toolkit, ToolkitOutput, ToolkitTool,
 };
+use workspace::{MultiWorkspace, Workspace};
 
 const DEFAULT_WINDOW_MINUTES: u32 = 60;
 const MAX_WINDOW_MINUTES: u32 = 24 * 60;
@@ -93,14 +98,115 @@ struct WriteQueryInput {
     replace: bool,
 }
 
-fn session_for(project: &Entity<Project>, cx: &App) -> anyhow::Result<Arc<Session>> {
-    let panel = panel_for(project, cx).context(
-        "O dock Elastic não está aberto neste projeto. Peça para abrir o Elastic na barra de \
-         status e conectar.",
-    )?;
-    panel.read(cx).session().context(
-        "O dock Elastic ainda está conectando, ou a conexão falhou. Peça para conferir o dock.",
-    )
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn window_for(
+    project: &Entity<Project>,
+    cx: &App,
+) -> Option<(WindowHandle<MultiWorkspace>, Entity<Workspace>)> {
+    cx.windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<MultiWorkspace>())
+        .find_map(|window| {
+            let workspace = window.read(cx).ok().and_then(|multi_workspace| {
+                multi_workspace
+                    .workspaces()
+                    .find(|workspace| workspace.read(cx).project() == project)
+                    .cloned()
+            })?;
+            Some((window, workspace))
+        })
+}
+
+/// The project's Elastic dock, added to the workspace if it wasn't and shown. Opening it
+/// connects to the connection used last.
+fn open_panel(project: &Entity<Project>, cx: &mut App) -> anyhow::Result<Entity<ElasticPanel>> {
+    if !task_agents::toolkit_enabled(task_agents::toolkit_ids::ELASTIC, project, cx) {
+        return Err(anyhow!("O Elastic está desativado neste projeto."));
+    }
+    let (window, workspace) =
+        window_for(project, cx).context("A janela deste projeto foi fechada.")?;
+    window.update(cx, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            let panel = match workspace.panel::<ElasticPanel>(cx) {
+                Some(panel) => panel,
+                None => {
+                    let panel = cx.new(|cx| ElasticPanel::new(workspace, window, cx));
+                    workspace.add_panel(panel.clone(), window, cx);
+                    panel
+                }
+            };
+            let was_shown = workspace.panel_is_shown("ElasticPanel", cx);
+            workspace::agent_dock_activity::note_agent_showed_dock("ElasticPanel", was_shown, cx);
+            workspace.open_panel::<ElasticPanel>(window, cx);
+            panel
+        })
+    })
+}
+
+fn connected_session(
+    project: &Entity<Project>,
+    cx: &mut App,
+) -> Task<anyhow::Result<Arc<Session>>> {
+    let panel = match open_panel(project, cx) {
+        Ok(panel) => panel,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    cx.spawn(async move |cx| {
+        let started = Instant::now();
+        loop {
+            let state = panel.read_with(cx, |panel, _| {
+                if !panel.is_loaded() {
+                    return None;
+                }
+                let Some(active) = panel.active() else {
+                    return Some(Err(anyhow!(
+                        "Este projeto não tem conexão do Elastic salva. Peça para o usuário \
+                         adicionar uma no dock Elastic."
+                    )));
+                };
+                match &active.state {
+                    ActiveState::Connected(session) => Some(Ok(session.clone())),
+                    ActiveState::Failed { message, .. } => Some(Err(anyhow!(
+                        "A conexão `{}` do Elastic falhou: {message}",
+                        active.connection.name
+                    ))),
+                    ActiveState::Connecting => None,
+                }
+            });
+            match state {
+                Some(result) => return result,
+                None if started.elapsed() > CONNECT_TIMEOUT => {
+                    return Err(anyhow!(
+                        "O Elastic não conectou em {} s.",
+                        CONNECT_TIMEOUT.as_secs()
+                    ));
+                }
+                None => {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await
+                }
+            }
+        }
+    })
+}
+
+/// Runs `run` with the session of the project's Elastic dock, opening the dock and waiting for it
+/// to connect when the user hasn't.
+fn with_session<T: 'static>(
+    project: &Entity<Project>,
+    cx: &mut App,
+    run: impl FnOnce(Arc<Session>, &mut App) -> Task<anyhow::Result<T>> + 'static,
+) -> Task<anyhow::Result<T>> {
+    if let Some(session) = panel_for(project, cx).and_then(|panel| panel.read(cx).session()) {
+        return run(session, cx);
+    }
+    let session = connected_session(project, cx);
+    cx.spawn(async move |cx| {
+        let session = session.await?;
+        cx.update(|cx| run(session, cx)).await
+    })
 }
 
 fn cell(value: &serde_json::Value) -> String {
@@ -182,12 +288,10 @@ fn run_esql(
         .limit
         .unwrap_or(DEFAULT_ROW_LIMIT)
         .clamp(1, MAX_ROW_LIMIT);
-    let session = match session_for(&project, cx) {
-        Ok(session) => session,
-        Err(error) => return Task::ready(Err(error)),
-    };
-    let query = with_limit(&query, limit);
-    cx.background_spawn(async move { esql_output(&session, &[query], window, limit).await })
+    with_session(&project, cx, move |session, cx| {
+        let query = with_limit(&query, limit);
+        cx.background_spawn(async move { esql_output(&session, &[query], window, limit).await })
+    })
 }
 
 /// Runs the first of `queries` that Elasticsearch accepts. Later ones are simpler fallbacks
@@ -243,54 +347,52 @@ fn list_data_streams(
     _input: NoInput,
     cx: &mut App,
 ) -> Task<anyhow::Result<ToolkitOutput>> {
-    let session = match session_for(&project, cx) {
-        Ok(session) => session,
-        Err(error) => return Task::ready(Err(error)),
-    };
-    let project_streams = panel_for(&project, cx)
-        .map(|panel| panel.read(cx).project_streams().to_vec())
-        .unwrap_or_default();
-    let apps = panel_for(&project, cx)
-        .and_then(|panel| panel.read(cx).apps().map(<[_]>::to_vec))
-        .unwrap_or_default();
-    let mut text = format!("Data streams em {}:\n", session.describe());
-    if !apps.is_empty() {
-        text.push_str(
-            "Apps (service.name em logs-*, últimas 24 h; filtre com WHERE service.name == \"…\"):\n",
-        );
-        for app in &apps {
+    with_session(&project.clone(), cx, move |session, cx| {
+        let project_streams = panel_for(&project, cx)
+            .map(|panel| panel.read(cx).project_streams().to_vec())
+            .unwrap_or_default();
+        let apps = panel_for(&project, cx)
+            .and_then(|panel| panel.read(cx).apps().map(<[_]>::to_vec))
+            .unwrap_or_default();
+        let mut text = format!("Data streams em {}:\n", session.describe());
+        if !apps.is_empty() {
+            text.push_str(
+                "Apps (service.name em logs-*, últimas 24 h; filtre com WHERE service.name == \"…\"):\n",
+            );
+            for app in &apps {
+                text.push_str(&format!(
+                    "- {}: {} logs{}\n",
+                    app.name,
+                    app.documents,
+                    app.errors
+                        .map(|errors| format!(", {errors} erros"))
+                        .unwrap_or_default()
+                ));
+            }
+            text.push('\n');
+        }
+        if !project_streams.is_empty() {
+            text.push_str(&format!("Do projeto: {}\n", project_streams.join(", ")));
+        }
+        for stream in &session.streams {
             text.push_str(&format!(
-                "- {}: {} logs{}\n",
-                app.name,
-                app.documents,
-                app.errors
-                    .map(|errors| format!(", {errors} erros"))
+                "- {}{}\n",
+                stream.name,
+                session
+                    .sizes
+                    .get(&stream.name)
+                    .map(|size| format!(" ({} MB)", size / 1_048_576))
                     .unwrap_or_default()
             ));
         }
-        text.push('\n');
-    }
-    if !project_streams.is_empty() {
-        text.push_str(&format!("Do projeto: {}\n", project_streams.join(", ")));
-    }
-    for stream in &session.streams {
-        text.push_str(&format!(
-            "- {}{}\n",
-            stream.name,
-            session
-                .sizes
-                .get(&stream.name)
-                .map(|size| format!(" ({} MB)", size / 1_048_576))
-                .unwrap_or_default()
-        ));
-    }
-    if !session.missing.is_empty() {
-        text.push_str(&format!(
-            "\nPrivilégios que faltam: {:?}. O que depende deles não aparece.\n",
-            session.missing
-        ));
-    }
-    Task::ready(Ok(ToolkitOutput::text(text)))
+        if !session.missing.is_empty() {
+            text.push_str(&format!(
+                "\nPrivilégios que faltam: {:?}. O que depende deles não aparece.\n",
+                session.missing
+            ));
+        }
+        Task::ready(Ok(ToolkitOutput::text(text)))
+    })
 }
 
 fn list_fields(
@@ -298,33 +400,31 @@ fn list_fields(
     input: FieldsInput,
     cx: &mut App,
 ) -> Task<anyhow::Result<ToolkitOutput>> {
-    let session = match session_for(&project, cx) {
-        Ok(session) => session,
-        Err(error) => return Task::ready(Err(error)),
-    };
-    cx.background_spawn(async move {
-        let fields = session
-            .elastic
-            .fields(&input.index)
-            .await
-            .map_err(|error| anyhow!("{error}"))?;
-        let contains = input.contains.map(|text| text.to_lowercase());
-        let fields: Vec<_> = fields
-            .into_iter()
-            .filter(|field| {
-                contains
-                    .as_ref()
-                    .is_none_or(|contains| field.name.to_lowercase().contains(contains))
-            })
-            .collect();
-        let mut text = format!("{} campos em {}:\n", fields.len(), input.index);
-        for field in fields.iter().take(600) {
-            text.push_str(&format!("{} {}\n", field.name, field.kind));
-        }
-        if fields.len() > 600 {
-            text.push_str("… (use `contains` para filtrar)\n");
-        }
-        Ok(ToolkitOutput::text(text))
+    with_session(&project, cx, move |session, cx| {
+        cx.background_spawn(async move {
+            let fields = session
+                .elastic
+                .fields(&input.index)
+                .await
+                .map_err(|error| anyhow!("{error}"))?;
+            let contains = input.contains.map(|text| text.to_lowercase());
+            let fields: Vec<_> = fields
+                .into_iter()
+                .filter(|field| {
+                    contains
+                        .as_ref()
+                        .is_none_or(|contains| field.name.to_lowercase().contains(contains))
+                })
+                .collect();
+            let mut text = format!("{} campos em {}:\n", fields.len(), input.index);
+            for field in fields.iter().take(600) {
+                text.push_str(&format!("{} {}\n", field.name, field.kind));
+            }
+            if fields.len() > 600 {
+                text.push_str("… (use `contains` para filtrar)\n");
+            }
+            Ok(ToolkitOutput::text(text))
+        })
     })
 }
 
@@ -333,55 +433,53 @@ fn get_trace(
     input: TraceInput,
     cx: &mut App,
 ) -> Task<anyhow::Result<ToolkitOutput>> {
-    let session = match session_for(&project, cx) {
-        Ok(session) => session,
-        Err(error) => return Task::ready(Err(error)),
-    };
-    cx.background_spawn(async move {
-        let trace = trace_view::load_trace(&session, input.trace_id.trim()).await?;
-        if trace.spans.is_empty() {
-            return Err(anyhow!(
-                "Nenhum span com trace.id {} em traces-apm*.",
-                input.trace_id
-            ));
-        }
-        let trace_id = input.trace_id.trim();
-        let start = trace.start_us();
-        let card = ElasticTraceResult {
-            connection: connection_info(&session),
-            trace_id: trace_id.to_string(),
-            duration_us: trace.duration_us(),
-            spans: trace
-                .spans
-                .iter()
-                .take(MAX_CARD_SPANS)
-                .map(|span| ElasticTraceSpan {
-                    name: span.name.clone(),
-                    service: span.service.clone(),
-                    event: span.event.clone(),
-                    kind: span.kind.clone(),
-                    depth: span.depth,
-                    offset_us: span.start_us.saturating_sub(start),
-                    duration_us: span.duration_us,
-                    failed: span.failed,
-                    status: span.status,
-                })
-                .collect(),
-            total_spans: trace.spans.len(),
-            errors: trace
-                .errors
-                .iter()
-                .take(5)
-                .map(|error| error.message.clone())
-                .collect(),
-            log_count: trace.logs.len(),
-        };
-        Ok(ToolkitOutput::text(format!(
-            "{}\nO usuário vê a cascata num card logo abaixo desta chamada; explique o que \
-             importa sem repetir a lista de spans.",
-            trace.describe(trace_id)
-        ))
-        .with_raw_output(card))
+    with_session(&project, cx, move |session, cx| {
+        cx.background_spawn(async move {
+            let trace = trace_view::load_trace(&session, input.trace_id.trim()).await?;
+            if trace.spans.is_empty() {
+                return Err(anyhow!(
+                    "Nenhum span com trace.id {} em traces-apm*.",
+                    input.trace_id
+                ));
+            }
+            let trace_id = input.trace_id.trim();
+            let start = trace.start_us();
+            let card = ElasticTraceResult {
+                connection: connection_info(&session),
+                trace_id: trace_id.to_string(),
+                duration_us: trace.duration_us(),
+                spans: trace
+                    .spans
+                    .iter()
+                    .take(MAX_CARD_SPANS)
+                    .map(|span| ElasticTraceSpan {
+                        name: span.name.clone(),
+                        service: span.service.clone(),
+                        event: span.event.clone(),
+                        kind: span.kind.clone(),
+                        depth: span.depth,
+                        offset_us: span.start_us.saturating_sub(start),
+                        duration_us: span.duration_us,
+                        failed: span.failed,
+                        status: span.status,
+                    })
+                    .collect(),
+                total_spans: trace.spans.len(),
+                errors: trace
+                    .errors
+                    .iter()
+                    .take(5)
+                    .map(|error| error.message.clone())
+                    .collect(),
+                log_count: trace.logs.len(),
+            };
+            Ok(ToolkitOutput::text(format!(
+                "{}\nO usuário vê a cascata num card logo abaixo desta chamada; explique o que \
+                 importa sem repetir a lista de spans.",
+                trace.describe(trace_id)
+            ))
+            .with_raw_output(card))
+        })
     })
 }
 
@@ -437,42 +535,40 @@ fn recent_errors(
     input: RecentErrorsInput,
     cx: &mut App,
 ) -> Task<anyhow::Result<ToolkitOutput>> {
-    let session = match session_for(&project, cx) {
-        Ok(session) => session,
-        Err(error) => return Task::ready(Err(error)),
-    };
-    let service = input
-        .service
-        .as_deref()
-        .filter(|service| !service.is_empty())
-        .map(|service| {
+    with_session(&project, cx, move |session, cx| {
+        let service = input
+            .service
+            .as_deref()
+            .filter(|service| !service.is_empty())
+            .map(|service| {
+                format!(
+                    "\n| WHERE service.name == {}",
+                    esql::string_literal(service)
+                )
+            })
+            .unwrap_or_default();
+        let levels = "log.level IN (\"error\", \"ERROR\", \"fatal\", \"FATAL\")";
+        // With APM error documents in logs-*, their message lives in other fields; without them,
+        // naming those fields is an error, so the plain log query follows.
+        let queries = [
             format!(
-                "\n| WHERE service.name == {}",
-                esql::string_literal(service)
-            )
-        })
-        .unwrap_or_default();
-    let levels = "log.level IN (\"error\", \"ERROR\", \"fatal\", \"FATAL\")";
-    // With APM error documents in logs-*, their message lives in other fields; without them,
-    // naming those fields is an error, so the plain log query follows.
-    let queries = [
-        format!(
-            "FROM logs-*\n| WHERE {levels} OR processor.event == \"error\"{service}\
-             \n| EVAL text = COALESCE(message, error.exception.message, error.log.message)\
-             \n| STATS vezes = COUNT(*), ultima = MAX(@timestamp) BY text, service.name\
-             \n| SORT vezes DESC\n| LIMIT 25"
-        ),
-        format!(
-            "FROM logs-*\n| WHERE {levels}{service}\
-             \n| STATS vezes = COUNT(*), ultima = MAX(@timestamp) BY message\
-             \n| SORT vezes DESC\n| LIMIT 25"
-        ),
-    ];
-    let window = input
-        .window_minutes
-        .unwrap_or(DEFAULT_WINDOW_MINUTES)
-        .clamp(1, MAX_WINDOW_MINUTES);
-    cx.background_spawn(async move { esql_output(&session, &queries, window, 25).await })
+                "FROM logs-*\n| WHERE {levels} OR processor.event == \"error\"{service}\
+                 \n| EVAL text = COALESCE(message, error.exception.message, error.log.message)\
+                 \n| STATS vezes = COUNT(*), ultima = MAX(@timestamp) BY text, service.name\
+                 \n| SORT vezes DESC\n| LIMIT 25"
+            ),
+            format!(
+                "FROM logs-*\n| WHERE {levels}{service}\
+                 \n| STATS vezes = COUNT(*), ultima = MAX(@timestamp) BY message\
+                 \n| SORT vezes DESC\n| LIMIT 25"
+            ),
+        ];
+        let window = input
+            .window_minutes
+            .unwrap_or(DEFAULT_WINDOW_MINUTES)
+            .clamp(1, MAX_WINDOW_MINUTES);
+        cx.background_spawn(async move { esql_output(&session, &queries, window, 25).await })
+    })
 }
 
 fn write_query(
@@ -594,19 +690,17 @@ fn describe_mention(
         );
     }
     if let Some(trace_id) = id.strip_prefix("trace:") {
-        let session = match session_for(project, cx) {
-            Ok(session) => session,
-            Err(error) => return Task::ready(Err(error)),
-        };
         let trace_id = trace_id.to_string();
-        return cx.background_spawn(async move {
-            let trace = trace_view::load_trace(&session, &trace_id).await?;
-            Ok(format!(
-                "Trace do APM em {}.\n{}\nUse elastic_esql para ler mais logs deste trace \
-                 (WHERE trace.id == \"{trace_id}\").",
-                session.describe(),
-                trace.describe(&trace_id)
-            ))
+        return with_session(project, cx, move |session, cx| {
+            cx.background_spawn(async move {
+                let trace = trace_view::load_trace(&session, &trace_id).await?;
+                Ok(format!(
+                    "Trace do APM em {}.\n{}\nUse elastic_esql para ler mais logs deste trace \
+                     (WHERE trace.id == \"{trace_id}\").",
+                    session.describe(),
+                    trace.describe(&trace_id)
+                ))
+            })
         });
     }
     let text = cx
@@ -704,7 +798,8 @@ pub fn register_toolkit(cx: &mut App) {
                     t!("elastic.toolkit.tool_esql"),
                     "Runs one ES|QL query (starting with FROM) against the Elasticsearch \
                      connected in the Elastic dock and returns the rows as a table, with \
-                     personal data masked. The time window is `window_minutes` back from now \
+                     personal data masked. If the dock is closed, it opens and connects by \
+                     itself. The time window is `window_minutes` back from now \
                      (default 60, at most 1440), applied to @timestamp for you. Use it to \
                      answer questions about logs and APM data yourself: aggregate with STATS \
                      when counting, keep few columns, and answer with the fact. Logs follow ECS: \

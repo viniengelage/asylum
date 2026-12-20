@@ -78,6 +78,8 @@ const MAX_REQUEST_CARD_HEIGHT: Pixels = px(380.);
 struct DraggedResponseDivider;
 
 pub struct ApiRequestView {
+    /// The agent sent this request, so the tab carries its mark.
+    pub(crate) sent_by_agent: bool,
     workspace: WeakEntity<Workspace>,
     collection: Entity<Collection>,
     pub(crate) operation_key: String,
@@ -443,6 +445,7 @@ impl ApiRequestView {
         set_json_language(&languages, &response_editor, cx);
 
         let mut this = Self {
+            sent_by_agent: false,
             workspace,
             collection: collection.clone(),
             operation_key,
@@ -3319,6 +3322,12 @@ impl Item for ApiRequestView {
             .unwrap_or_default();
         h_flex()
             .gap_1p5()
+            .when(self.sent_by_agent, |this| {
+                this.child(ui::AgentMark::new(
+                    "request-tab-agent-mark",
+                    ui::AgentMarkSize::Tab,
+                ))
+            })
             .child(method_label(&method, cx))
             .child(
                 Label::new(self.tab_content_text(0, cx))
@@ -3363,31 +3372,54 @@ pub fn open(
 ) {
     workspace
         .update(cx, |workspace, cx| {
-            let saved_id = saved.as_ref().map(|(id, _, _)| id.clone());
-            let existing = workspace.items_of_type::<ApiRequestView>(cx).find(|view| {
-                let view = view.read(cx);
-                view.collection == collection
-                    && view.operation_key == operation_key
-                    && view.saved_id == saved_id
-            });
-            if let Some(existing) = existing {
-                workspace.activate_item(&existing, true, true, window, cx);
-                return;
-            }
-            let languages = workspace.app_state().languages.clone();
-            let workspace_handle = workspace.weak_handle();
-            let view = cx.new(|cx| {
-                ApiRequestView::new(
-                    workspace_handle,
-                    collection,
-                    operation_key,
-                    saved,
-                    languages,
-                    window,
-                    cx,
-                )
-            });
-            workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+            show(
+                workspace,
+                collection,
+                operation_key,
+                saved,
+                true,
+                window,
+                cx,
+            );
         })
         .log_err();
+}
+
+/// Opens the request's tab, or activates it if it's open. Without `focus`, typing stays where it
+/// was, e.g. in the agent's composer when the agent sent the request.
+pub(crate) fn show(
+    workspace: &mut Workspace,
+    collection: Entity<Collection>,
+    operation_key: String,
+    saved: Option<(String, String, RequestDraft)>,
+    focus: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Entity<ApiRequestView> {
+    let saved_id = saved.as_ref().map(|(id, _, _)| id.clone());
+    let existing = workspace.items_of_type::<ApiRequestView>(cx).find(|view| {
+        let view = view.read(cx);
+        view.collection == collection
+            && view.operation_key == operation_key
+            && view.saved_id == saved_id
+    });
+    if let Some(existing) = existing {
+        workspace.activate_item(&existing, true, focus, window, cx);
+        return existing;
+    }
+    let languages = workspace.app_state().languages.clone();
+    let workspace_handle = workspace.weak_handle();
+    let view = cx.new(|cx| {
+        ApiRequestView::new(
+            workspace_handle,
+            collection,
+            operation_key,
+            saved,
+            languages,
+            window,
+            cx,
+        )
+    });
+    workspace.add_item_to_active_pane(Box::new(view.clone()), None, focus, window, cx);
+    view
 }

@@ -135,7 +135,11 @@ impl ApiPanel {
                 .start_icon(IconName::MagnifyingGlass)
                 .end_hint("⌘F")
         });
-        let mut subscriptions = Vec::new();
+        let mut subscriptions = vec![
+            cx.observe_global::<workspace::agent_dock_activity::AgentDockActivity>(|_, cx| {
+                cx.notify()
+            }),
+        ];
         {
             let editor = filter_input.read(cx).editor().clone();
             let this = cx.weak_entity();
@@ -3847,6 +3851,11 @@ impl Render for ApiPanel {
             .key_context("ApiPanel")
             .track_focus(&self.focus_handle)
             .size_full()
+            .children(workspace::agent_dock_activity::agent_dock_banner(
+                "ApiPanel",
+                "API".into(),
+                cx,
+            ))
             .child(content)
     }
 }

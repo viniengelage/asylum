@@ -171,7 +171,11 @@ impl DatabasePanel {
             InputField::new(window, cx, &t!("database_client.panel.filter_placeholder"))
                 .start_icon(IconName::MagnifyingGlass)
         });
-        let mut subscriptions = Vec::new();
+        let mut subscriptions = vec![
+            cx.observe_global::<workspace::agent_dock_activity::AgentDockActivity>(|_, cx| {
+                cx.notify()
+            }),
+        ];
         {
             let editor = filter_input.read(cx).editor().clone();
             let this = cx.weak_entity();
@@ -1966,7 +1970,7 @@ async fn list_queries(fs: &dyn Fs, root: &Path) -> Vec<PathBuf> {
     paths
 }
 
-fn last_used_key(root: &Path) -> String {
+pub(crate) fn last_used_key(root: &Path) -> String {
     format!("database_client-last-used-{}", root.display())
 }
 
@@ -2344,6 +2348,11 @@ impl Render for DatabasePanel {
                 this.open_connect_view(Prefill::New, window, cx)
             }))
             .on_action(cx.listener(|this, _: &NewQuery, window, cx| this.new_query(window, cx)))
+            .children(workspace::agent_dock_activity::agent_dock_banner(
+                "DatabasePanel",
+                t!("database_client.toolkit.short_name"),
+                cx,
+            ))
             .child(content)
     }
 }

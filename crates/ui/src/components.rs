@@ -1,3 +1,4 @@
+mod agent_mark;
 mod ai;
 mod avatar;
 mod banner;
@@ -47,6 +48,7 @@ mod toggle;
 mod tooltip;
 mod tree_view_item;
 
+pub use agent_mark::*;
 pub use ai::*;
 pub use avatar::*;
 pub use banner::*;

@@ -65,6 +65,7 @@ use super::*;
 
 mod cloudwatch_card;
 mod database_card;
+mod dock_card;
 mod docker_card;
 mod elastic_card;
 mod project_card;
@@ -1280,7 +1281,10 @@ impl ThreadView {
         let session_id = thread.read(cx).session_id().clone();
         let parent_session_id = thread.read(cx).parent_session_id().cloned();
 
-        subscriptions.push(cx.observe(&thread, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe_in(&thread, window, |this, _, window, cx| {
+            this.sync_agent_docks(window, cx);
+            cx.notify()
+        }));
         subscriptions.push(cx.observe(&conversation, |_, _, cx| cx.notify()));
         subscriptions.push(cx.subscribe(&thread, |this, _, event, cx| {
             if matches!(
@@ -9255,6 +9259,135 @@ impl ThreadView {
         .flex_grow_1()
     }
 
+    /// Tells the workspace which docks this thread's running tools use, so their tabs show the
+    /// agent, and hides the tabs the agent opened once it has been done with them for a while.
+    fn sync_agent_docks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut states = collections::HashMap::default();
+        let this = cx.weak_entity();
+        let stop: workspace::agent_dock_activity::AgentDockCallback = Rc::new({
+            let this = this.clone();
+            move |_, cx| {
+                this.update(cx, |this, cx| this.cancel_generation(cx))
+                    .log_err();
+            }
+        });
+        let show_thread: workspace::agent_dock_activity::AgentDockCallback = Rc::new({
+            let workspace = self.workspace.clone();
+            move |window, cx| {
+                workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.focus_panel::<crate::AgentPanel>(window, cx);
+                    })
+                    .log_err();
+                if let Some(this) = this.upgrade() {
+                    let focus_handle = this.read(cx).focus_handle(cx);
+                    window.focus(&focus_handle, cx);
+                }
+            }
+        });
+        for entry in self.thread.read(cx).entries().iter().rev() {
+            let tool_call = match entry {
+                AgentThreadEntry::UserMessage(_) => break,
+                AgentThreadEntry::ToolCall(tool_call) => tool_call,
+                _ => continue,
+            };
+            let state = match tool_call.status() {
+                ToolCallStatus::Pending | ToolCallStatus::InProgress => {
+                    workspace::agent_dock_activity::AgentDockState::Using
+                }
+                ToolCallStatus::WaitingForConfirmation => {
+                    workspace::agent_dock_activity::AgentDockState::WaitingForYou
+                }
+                _ => continue,
+            };
+            let Some(panel_name) = tool_call
+                .tool_name
+                .as_deref()
+                .and_then(|tool_name| task_agents::toolkit_for_tool(tool_name, cx))
+                .and_then(|toolkit| task_agents::toolkit_dock_panel(&toolkit.id))
+            else {
+                continue;
+            };
+            let detail = SharedString::from(tool_call.label.read(cx).source().trim().to_owned());
+            let replaces = states.get(panel_name).is_none_or(
+                |current: &workspace::agent_dock_activity::AgentDockUse| {
+                    state == workspace::agent_dock_activity::AgentDockState::WaitingForYou
+                        && current.state != state
+                },
+            );
+            if replaces {
+                states.insert(
+                    panel_name,
+                    workspace::agent_dock_activity::AgentDockUse {
+                        state,
+                        detail,
+                        stop: stop.clone(),
+                        show_thread: show_thread.clone(),
+                    },
+                );
+            }
+        }
+        let some_finished = workspace::agent_dock_activity::set_thread_dock_states(
+            cx.entity_id(),
+            &states,
+            std::time::Instant::now(),
+            cx,
+        );
+        if !some_finished {
+            return;
+        }
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            cx.background_executor()
+                .timer(
+                    workspace::agent_dock_activity::AGENT_DOCK_LINGER
+                        + std::time::Duration::from_secs(1),
+                )
+                .await;
+            workspace.update_in(cx, |workspace, window, cx| {
+                let expired = workspace::agent_dock_activity::take_expired_docks(
+                    std::time::Instant::now(),
+                    cx,
+                );
+                for panel_name in expired {
+                    workspace.hide_panel_named(panel_name, window, cx);
+                }
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// The ring and badge of the agent's face: waiting on a confirmation wins over working, and
+    /// a running tool from a dock's toolkit shows that dock.
+    pub(crate) fn agent_mark_state(&self, cx: &App) -> (ui::AgentMarkState, Option<Icon>) {
+        let thread = self.thread.read(cx);
+        if thread.is_waiting_for_confirmation() {
+            return (ui::AgentMarkState::WaitingForYou, None);
+        }
+        if thread.status() != ThreadStatus::Generating {
+            return (ui::AgentMarkState::Ready, None);
+        }
+        let running_toolkit = thread.entries().iter().rev().find_map(|entry| {
+            let AgentThreadEntry::ToolCall(tool_call) = entry else {
+                return None;
+            };
+            if !matches!(
+                tool_call.status(),
+                ToolCallStatus::Pending | ToolCallStatus::InProgress
+            ) {
+                return None;
+            }
+            task_agents::toolkit_for_tool(tool_call.tool_name.as_deref()?, cx)
+        });
+        match running_toolkit {
+            Some(toolkit) => (
+                ui::AgentMarkState::UsingDock,
+                Some(Icon::from_path(format!("icons/{}.svg", toolkit.icon))),
+            ),
+            None => (ui::AgentMarkState::Thinking, None),
+        }
+    }
+
     fn render_entry(
         &self,
         entry_ix: usize,
@@ -9504,13 +9637,27 @@ impl ThreadView {
                 if is_blank {
                     Empty.into_any()
                 } else {
-                    v_flex()
+                    // The face marks where the agent starts answering, not every chunk of it.
+                    let starts_reply = entry_ix == 0
+                        || matches!(
+                            self.thread.read(cx).entries().get(entry_ix - 1),
+                            Some(AgentThreadEntry::UserMessage(_))
+                        );
+                    h_flex()
+                        .items_start()
+                        .gap_2()
                         .px_5()
                         .py_1p5()
                         .when(is_thread_bottom, |this| this.pb_4())
                         .w_full()
                         .text_ui(cx)
-                        .child(message_body)
+                        .when(starts_reply && !self.is_subagent(), |this| {
+                            this.child(ui::AgentMark::new(
+                                ("assistant-mark", entry_ix),
+                                ui::AgentMarkSize::Message,
+                            ))
+                        })
+                        .child(div().flex_1().min_w_0().child(message_body))
                         .when_some(
                             self.entry_view_state
                                 .read(cx)
@@ -11863,6 +12010,16 @@ impl ThreadView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
+        if let Some(card) = self.render_dock_permission_card(
+            active_session_id,
+            entry_ix,
+            tool_call,
+            focus_handle,
+            layout,
+            cx,
+        ) {
+            return card;
+        }
         let has_location = tool_call.locations.len() == 1;
         let card_header_id = SharedString::from(format!("inner-tool-call-header-{entry_ix}"));
 

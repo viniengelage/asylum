@@ -3,9 +3,11 @@
 
 use crate::collection::{self, Collection};
 use crate::config::{FormField, HeaderEntry, ParamEntry};
+use crate::panel::ApiPanel;
+use crate::request_view;
 use crate::schema::Validation;
 use anyhow::{Context as _, Result, anyhow};
-use gpui::{App, AsyncApp, Entity, Task};
+use gpui::{App, AppContext as _, AsyncApp, Entity, Task, WindowHandle};
 use i18n::t;
 use project::Project;
 use schemars::JsonSchema;
@@ -13,6 +15,8 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use task_agents::{ToolAccess, Toolkit, ToolkitOutput, ToolkitTool};
+use util::ResultExt as _;
+use workspace::{MultiWorkspace, Workspace};
 
 const SPEC_LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_OPERATIONS_LISTED: usize = 400;
@@ -318,6 +322,9 @@ fn send(project: Entity<Project>, input: SendInput, cx: &mut App) -> Task<Result
             })
             .await;
 
+        cx.update(|cx| reveal_request(&project, &collection, operation_key.clone(), cx))
+            .log_err();
+
         let mut text = String::new();
         if let Some(request) = &exchange.request {
             let request = request.masked();
@@ -382,6 +389,61 @@ fn send(project: Entity<Project>, input: SendInput, cx: &mut App) -> Task<Result
             text.push_str(&body);
         }
         Ok(ToolkitOutput::text(text))
+    })
+}
+
+fn window_for(
+    project: &Entity<Project>,
+    cx: &App,
+) -> Option<(WindowHandle<MultiWorkspace>, Entity<Workspace>)> {
+    cx.windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<MultiWorkspace>())
+        .find_map(|window| {
+            let workspace = window.read(cx).ok().and_then(|multi_workspace| {
+                multi_workspace
+                    .workspaces()
+                    .find(|workspace| workspace.read(cx).project() == project)
+                    .cloned()
+            })?;
+            Some((window, workspace))
+        })
+}
+
+/// Shows the API dock and the request the agent sent in its tab, so the user can see and resend
+/// it, without taking the keyboard from where it is.
+fn reveal_request(
+    project: &Entity<Project>,
+    collection: &Entity<Collection>,
+    operation_key: String,
+    cx: &mut App,
+) -> Result<()> {
+    let (window, workspace) =
+        window_for(project, cx).context("A janela deste projeto foi fechada.")?;
+    let collection = collection.clone();
+    window.update(cx, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            if workspace.panel::<ApiPanel>(cx).is_none() {
+                let panel = cx.new(|cx| ApiPanel::new(workspace, window, cx));
+                workspace.add_panel(panel, window, cx);
+            }
+            let was_shown = workspace.panel_is_shown("ApiPanel", cx);
+            workspace::agent_dock_activity::note_agent_showed_dock("ApiPanel", was_shown, cx);
+            workspace.open_panel::<ApiPanel>(window, cx);
+            let view = request_view::show(
+                workspace,
+                collection,
+                operation_key,
+                None,
+                false,
+                window,
+                cx,
+            );
+            view.update(cx, |view, cx| {
+                view.sent_by_agent = true;
+                cx.notify();
+            });
+        })
     })
 }
 
