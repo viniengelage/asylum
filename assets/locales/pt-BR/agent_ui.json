@@ -1071,5 +1071,11 @@
   "central.agent.week.runs": "execuções",
   "central.agent.week.done": "concluídas",
   "central.agent.week.tokens": "tokens",
-  "central.agent.not_found": "Este agente não existe mais"
+  "central.agent.not_found": "Este agente não existe mais",
+  "database_card.no_saved_connection": "Este projeto não tem banco salvo",
+  "database_card.no_saved_connection_hint": "Adicione uma conexão e eu continuo de onde parei.",
+  "database_card.add_connection": "Adicionar conexão",
+  "dock_card.always_asks": "Sempre pede · não dá para lembrar",
+  "dock_card.acts": "Mexe em {dock}",
+  "dock_card.reads": "Só leitura"
 }

@@ -65,6 +65,7 @@ use super::*;
 
 mod cloudwatch_card;
 mod database_card;
+mod dock_card;
 mod docker_card;
 mod elastic_card;
 mod project_card;
@@ -11908,6 +11909,16 @@ impl ThreadView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
+        if let Some(card) = self.render_dock_permission_card(
+            active_session_id,
+            entry_ix,
+            tool_call,
+            focus_handle,
+            layout,
+            cx,
+        ) {
+            return card;
+        }
         let has_location = tool_call.locations.len() == 1;
         let card_header_id = SharedString::from(format!("inner-tool-call-header-{entry_ix}"));
 

@@ -1071,5 +1071,11 @@
   "central.agent.week.runs": "runs",
   "central.agent.week.done": "done",
   "central.agent.week.tokens": "tokens",
-  "central.agent.not_found": "This agent no longer exists"
+  "central.agent.not_found": "This agent no longer exists",
+  "database_card.no_saved_connection": "This project has no saved database",
+  "database_card.no_saved_connection_hint": "Add a connection and I'll pick up where I stopped.",
+  "database_card.add_connection": "Add connection",
+  "dock_card.always_asks": "Always asks · can’t be remembered",
+  "dock_card.acts": "Changes things in {dock}",
+  "dock_card.reads": "Read only"
 }
