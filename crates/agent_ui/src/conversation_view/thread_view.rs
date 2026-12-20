@@ -1281,7 +1281,10 @@ impl ThreadView {
         let session_id = thread.read(cx).session_id().clone();
         let parent_session_id = thread.read(cx).parent_session_id().cloned();
 
-        subscriptions.push(cx.observe(&thread, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe_in(&thread, window, |this, _, window, cx| {
+            this.sync_agent_docks(window, cx);
+            cx.notify()
+        }));
         subscriptions.push(cx.observe(&conversation, |_, _, cx| cx.notify()));
         subscriptions.push(cx.subscribe(&thread, |this, _, event, cx| {
             if matches!(
@@ -9254,6 +9257,68 @@ impl ThreadView {
         )
         .with_sizing_behavior(gpui::ListSizingBehavior::Auto)
         .flex_grow_1()
+    }
+
+    /// Tells the workspace which docks this thread's running tools use, so their tabs show the
+    /// agent, and hides the tabs the agent opened once it has been done with them for a while.
+    fn sync_agent_docks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut states = collections::HashMap::default();
+        for entry in self.thread.read(cx).entries().iter().rev() {
+            let tool_call = match entry {
+                AgentThreadEntry::UserMessage(_) => break,
+                AgentThreadEntry::ToolCall(tool_call) => tool_call,
+                _ => continue,
+            };
+            let state = match tool_call.status() {
+                ToolCallStatus::Pending | ToolCallStatus::InProgress => {
+                    workspace::agent_dock_activity::AgentDockState::Using
+                }
+                ToolCallStatus::WaitingForConfirmation => {
+                    workspace::agent_dock_activity::AgentDockState::WaitingForYou
+                }
+                _ => continue,
+            };
+            let Some(panel_name) = tool_call
+                .tool_name
+                .as_deref()
+                .and_then(|tool_name| task_agents::toolkit_for_tool(tool_name, cx))
+                .and_then(|toolkit| task_agents::toolkit_dock_panel(&toolkit.id))
+            else {
+                continue;
+            };
+            let current = states.entry(panel_name).or_insert(state);
+            if state == workspace::agent_dock_activity::AgentDockState::WaitingForYou {
+                *current = state;
+            }
+        }
+        let some_finished = workspace::agent_dock_activity::set_thread_dock_states(
+            cx.entity_id(),
+            &states,
+            std::time::Instant::now(),
+            cx,
+        );
+        if !some_finished {
+            return;
+        }
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            cx.background_executor()
+                .timer(
+                    workspace::agent_dock_activity::AGENT_DOCK_LINGER
+                        + std::time::Duration::from_secs(1),
+                )
+                .await;
+            workspace.update_in(cx, |workspace, window, cx| {
+                let expired = workspace::agent_dock_activity::take_expired_docks(
+                    std::time::Instant::now(),
+                    cx,
+                );
+                for panel_name in expired {
+                    workspace.hide_panel_named(panel_name, window, cx);
+                }
+            })
+        })
+        .detach_and_log_err(cx);
     }
 
     /// The ring and badge of the agent's face: waiting on a confirmation wins over working, and

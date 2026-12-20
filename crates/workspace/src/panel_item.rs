@@ -12,6 +12,7 @@ use ui::{Icon, Label, prelude::*};
 
 use crate::{
     ToggleZoom, Workspace, WorkspaceId,
+    agent_dock_activity::{AgentDockState, agent_dock_state, note_user_opened_dock},
     dock::{Panel, PanelEvent, PanelHandle},
     item::{Item, ItemEvent, ItemHandle, SerializableItem, TabContentParams},
     persistence::model::ItemId,
@@ -74,10 +75,16 @@ impl PanelItemRegistry {
 pub struct PanelItem<T: Panel> {
     panel: Entity<T>,
     _subscription: Subscription,
+    _focus_subscription: Subscription,
 }
 
 impl<T: Panel> PanelItem<T> {
     pub fn new(panel: Entity<T>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // The agent shows a dock without focusing it, so focus inside means the user went in.
+        let panel_focus = panel.read(cx).focus_handle(cx);
+        let _focus_subscription = cx.on_focus_in(&panel_focus, window, |_, _, cx| {
+            note_user_opened_dock(T::persistent_name(), cx);
+        });
         let _subscription = cx.subscribe_in(&panel, window, |_, _, event, window, cx| {
             match event {
                 // A panel's own zoom button predates panes; route it to the hosting
@@ -93,6 +100,7 @@ impl<T: Panel> PanelItem<T> {
         Self {
             panel,
             _subscription,
+            _focus_subscription,
         }
     }
 
@@ -135,8 +143,37 @@ impl<T: Panel> Item for PanelItem<T> {
     }
 
     fn tab_content(&self, params: TabContentParams, window: &Window, cx: &App) -> AnyElement {
-        Label::new(self.label(Some(window), cx))
-            .color(params.text_color())
+        let label = Label::new(self.label(Some(window), cx)).color(params.text_color());
+        let Some(state) = agent_dock_state(T::persistent_name(), cx) else {
+            return label.into_any_element();
+        };
+        // The agent working in the dock tints its tab violet, and amber while a card in the
+        // thread waits for the user.
+        let (color, mark_state) = match state {
+            AgentDockState::Using => (ui::agent_violet(), ui::AgentMarkState::UsingDock),
+            AgentDockState::WaitingForYou => {
+                (Color::Warning.color(cx), ui::AgentMarkState::WaitingForYou)
+            }
+        };
+        h_flex()
+            .gap_1()
+            .px_1()
+            .rounded_sm()
+            .border_1()
+            .border_color(color.opacity(0.6))
+            .bg(color.opacity(0.12))
+            .shadow(vec![
+                gpui::BoxShadow::new(gpui::px(0.), gpui::px(0.), color.opacity(0.3))
+                    .blur_radius(gpui::px(6.)),
+            ])
+            .child(
+                ui::AgentMark::new(
+                    SharedString::from(format!("agent-dock-tab-{}", T::persistent_name())),
+                    ui::AgentMarkSize::Tab,
+                )
+                .state(mark_state),
+            )
+            .child(label)
             .into_any_element()
     }
 

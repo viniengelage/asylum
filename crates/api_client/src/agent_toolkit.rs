@@ -427,6 +427,8 @@ fn reveal_request(
                 let panel = cx.new(|cx| ApiPanel::new(workspace, window, cx));
                 workspace.add_panel(panel, window, cx);
             }
+            let was_shown = workspace.panel_is_shown("ApiPanel", cx);
+            workspace::agent_dock_activity::note_agent_showed_dock("ApiPanel", was_shown, cx);
             workspace.open_panel::<ApiPanel>(window, cx);
             request_view::show(
                 workspace,

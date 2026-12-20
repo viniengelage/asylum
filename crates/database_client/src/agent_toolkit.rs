@@ -468,6 +468,8 @@ fn open_panel(project: &Entity<Project>, cx: &mut App) -> anyhow::Result<Entity<
                     panel
                 }
             };
+            let was_shown = workspace.panel_is_shown("DatabasePanel", cx);
+            workspace::agent_dock_activity::note_agent_showed_dock("DatabasePanel", was_shown, cx);
             workspace.open_panel::<DatabasePanel>(window, cx);
             panel
         })

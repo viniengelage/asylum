@@ -1,4 +1,5 @@
 pub mod active_file_name;
+pub mod agent_dock_activity;
 pub mod dock;
 pub mod history_manager;
 pub mod invalid_item_view;
@@ -2319,6 +2320,12 @@ impl Workspace {
 
         let subscriptions = vec![
             cx.observe_window_activation(window, Self::on_window_activation_changed),
+            // Panel tabs show the agent while it uses their dock, so they redraw with it.
+            cx.observe_global::<agent_dock_activity::AgentDockActivity>(|this, cx| {
+                for pane in &this.panes {
+                    pane.update(cx, |_, cx| cx.notify());
+                }
+            }),
             cx.observe_global_in::<SettingsStore>(window, |this, window, cx| {
                 // Settings can only affect the title through these two values,
                 // so skip the recomputation when they are unchanged.
@@ -5570,6 +5577,59 @@ impl Workspace {
 
     pub fn panels(&self) -> &[Arc<dyn PanelHandle>] {
         &self.panels
+    }
+
+    /// Whether the panel with this persistent name is on screen: its tab in a scene, or its
+    /// dock open on it.
+    pub fn panel_is_shown(&self, panel_name: &str, cx: &App) -> bool {
+        if self.in_scene() {
+            return self
+                .panels
+                .iter()
+                .find(|panel| panel.persistent_name() == panel_name)
+                .and_then(|panel| self.existing_panel_item(panel.panel_id(), cx))
+                .is_some();
+        }
+        self.all_docks().iter().any(|dock| {
+            let dock = dock.read(cx);
+            dock.is_open()
+                && dock
+                    .visible_panel()
+                    .is_some_and(|panel| panel.persistent_name() == panel_name)
+        })
+    }
+
+    /// Takes the panel with this persistent name off screen, like [`Self::close_panel`], unless
+    /// the user is working in it.
+    pub fn hide_panel_named(&self, panel_name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self
+            .panels
+            .iter()
+            .find(|panel| panel.persistent_name() == panel_name)
+        else {
+            return;
+        };
+        if panel.panel_focus_handle(cx).contains_focused(window, cx) {
+            return;
+        }
+        if self.in_scene() {
+            if let Some((pane, item)) = self.existing_panel_item(panel.panel_id(), cx) {
+                pane.update(cx, |pane, cx| {
+                    pane.remove_item(item.item_id(), false, true, window, cx);
+                });
+            }
+            return;
+        }
+        for dock in self.all_docks().iter() {
+            dock.update(cx, |dock, cx| {
+                if dock
+                    .visible_panel()
+                    .is_some_and(|panel| panel.persistent_name() == panel_name)
+                {
+                    dock.set_open(false, window, cx)
+                }
+            })
+        }
     }
 
     pub(crate) fn register_panel_item_instance(&mut self, panel_id: EntityId, item_id: EntityId) {

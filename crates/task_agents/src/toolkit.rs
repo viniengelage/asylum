@@ -29,6 +29,17 @@ pub mod toolkit_ids {
     pub const REPO: &str = "repo";
 }
 
+/// The persistent name of the dock panel a toolkit works in, for the toolkits that have one.
+pub fn toolkit_dock_panel(toolkit_id: &str) -> Option<&'static str> {
+    match toolkit_id {
+        toolkit_ids::API => Some("ApiPanel"),
+        toolkit_ids::DATABASE => Some("DatabasePanel"),
+        toolkit_ids::DOCKER => Some("DockerPanel"),
+        toolkit_ids::ELASTIC => Some("ElasticPanel"),
+        _ => None,
+    }
+}
+
 /// `agent_toolkits` from the settings: which toolkits are on.
 #[derive(Clone, Debug, Default, RegisterSetting)]
 pub struct AgentToolkitSettings {

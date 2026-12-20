@@ -136,6 +136,8 @@ fn open_panel(project: &Entity<Project>, cx: &mut App) -> anyhow::Result<Entity<
                     panel
                 }
             };
+            let was_shown = workspace.panel_is_shown("ElasticPanel", cx);
+            workspace::agent_dock_activity::note_agent_showed_dock("ElasticPanel", was_shown, cx);
             workspace.open_panel::<ElasticPanel>(window, cx);
             panel
         })
