@@ -26,10 +26,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 use task_agents::{CronSchedule, RoutineWorkspace, TaskAgent, load_task_agents};
 use ui::{
-    ContextMenu, EmptyState, GroupedRow, KeyBinding, NavItem, PlatformButtonKind, PopoverMenu,
-    PopoverMenuHandle, PopoverTriggerArea, StatusTone, Tooltip, agent_avatar, agent_state_pill,
-    card, composer_surface, error_callout, info_note, page_tab, pill_button, platform_button,
-    platform_group, prelude::*, progress_line, round_icon_button, section_header, text_field,
+    AgentMark, AgentMarkSize, ContextMenu, EmptyState, GroupedRow, KeyBinding, NavItem,
+    PlatformButtonKind, PopoverMenu, PopoverMenuHandle, PopoverTriggerArea, StatusTone, Tooltip,
+    agent_avatar, agent_state_pill, card, composer_surface, error_callout, info_note, page_tab,
+    pill_button, platform_button, platform_group, prelude::*, progress_line, round_icon_button,
+    section_header, text_field,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -673,7 +674,10 @@ impl CentralView {
                 .cursor_pointer()
                 .when(active, |this| this.bg(active_background))
                 .when(!active, |this| this.hover(|this| this.bg(hover_background)))
-                .child(agent_avatar(&agent.name, px(20.), cx))
+                .child(AgentMark::new(
+                    ("central-agent-mark", index),
+                    AgentMarkSize::Tab,
+                ))
                 .child(
                     div().flex_1().min_w_0().child(
                         Label::new(agent.name.clone())
@@ -1685,7 +1689,10 @@ impl CentralView {
             .w_full()
             .items_start()
             .gap(px(16.))
-            .child(agent_avatar(&agent.name, px(56.), cx))
+            .child(AgentMark::new(
+                "central-agent-page-mark",
+                AgentMarkSize::Page,
+            ))
             .child(
                 v_flex()
                     .flex_1()
@@ -2300,7 +2307,10 @@ fn render_team_row(agent: &TaskAgent, store: Option<&RoutineStore>, cx: &App) ->
         .px(px(14.))
         .py(px(10.))
         .gap(px(12.))
-        .child(agent_avatar(&agent.name, px(28.), cx))
+        .child(AgentMark::new(
+            SharedString::from(format!("central-today-agent-{}", agent.id)),
+            AgentMarkSize::Message,
+        ))
         .child(
             v_flex()
                 .flex_1()

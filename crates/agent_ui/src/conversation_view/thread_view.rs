@@ -9255,6 +9255,37 @@ impl ThreadView {
         .flex_grow_1()
     }
 
+    /// The ring and badge of the agent's face: waiting on a confirmation wins over working, and
+    /// a running tool from a dock's toolkit shows that dock.
+    pub(crate) fn agent_mark_state(&self, cx: &App) -> (ui::AgentMarkState, Option<Icon>) {
+        let thread = self.thread.read(cx);
+        if thread.is_waiting_for_confirmation() {
+            return (ui::AgentMarkState::WaitingForYou, None);
+        }
+        if thread.status() != ThreadStatus::Generating {
+            return (ui::AgentMarkState::Ready, None);
+        }
+        let running_toolkit = thread.entries().iter().rev().find_map(|entry| {
+            let AgentThreadEntry::ToolCall(tool_call) = entry else {
+                return None;
+            };
+            if !matches!(
+                tool_call.status(),
+                ToolCallStatus::Pending | ToolCallStatus::InProgress
+            ) {
+                return None;
+            }
+            task_agents::toolkit_for_tool(tool_call.tool_name.as_deref()?, cx)
+        });
+        match running_toolkit {
+            Some(toolkit) => (
+                ui::AgentMarkState::UsingDock,
+                Some(Icon::from_path(format!("icons/{}.svg", toolkit.icon))),
+            ),
+            None => (ui::AgentMarkState::Thinking, None),
+        }
+    }
+
     fn render_entry(
         &self,
         entry_ix: usize,
@@ -9504,13 +9535,27 @@ impl ThreadView {
                 if is_blank {
                     Empty.into_any()
                 } else {
-                    v_flex()
+                    // The face marks where the agent starts answering, not every chunk of it.
+                    let starts_reply = entry_ix == 0
+                        || matches!(
+                            self.thread.read(cx).entries().get(entry_ix - 1),
+                            Some(AgentThreadEntry::UserMessage(_))
+                        );
+                    h_flex()
+                        .items_start()
+                        .gap_2()
                         .px_5()
                         .py_1p5()
                         .when(is_thread_bottom, |this| this.pb_4())
                         .w_full()
                         .text_ui(cx)
-                        .child(message_body)
+                        .when(starts_reply && !self.is_subagent(), |this| {
+                            this.child(ui::AgentMark::new(
+                                ("assistant-mark", entry_ix),
+                                ui::AgentMarkSize::Message,
+                            ))
+                        })
+                        .child(div().flex_1().min_w_0().child(message_body))
                         .when_some(
                             self.entry_view_state
                                 .read(cx)
