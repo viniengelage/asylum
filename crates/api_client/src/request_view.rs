@@ -3363,31 +3363,53 @@ pub fn open(
 ) {
     workspace
         .update(cx, |workspace, cx| {
-            let saved_id = saved.as_ref().map(|(id, _, _)| id.clone());
-            let existing = workspace.items_of_type::<ApiRequestView>(cx).find(|view| {
-                let view = view.read(cx);
-                view.collection == collection
-                    && view.operation_key == operation_key
-                    && view.saved_id == saved_id
-            });
-            if let Some(existing) = existing {
-                workspace.activate_item(&existing, true, true, window, cx);
-                return;
-            }
-            let languages = workspace.app_state().languages.clone();
-            let workspace_handle = workspace.weak_handle();
-            let view = cx.new(|cx| {
-                ApiRequestView::new(
-                    workspace_handle,
-                    collection,
-                    operation_key,
-                    saved,
-                    languages,
-                    window,
-                    cx,
-                )
-            });
-            workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+            show(
+                workspace,
+                collection,
+                operation_key,
+                saved,
+                true,
+                window,
+                cx,
+            )
         })
         .log_err();
+}
+
+/// Opens the request's tab, or activates it if it's open. Without `focus`, typing stays where it
+/// was, e.g. in the agent's composer when the agent sent the request.
+pub(crate) fn show(
+    workspace: &mut Workspace,
+    collection: Entity<Collection>,
+    operation_key: String,
+    saved: Option<(String, String, RequestDraft)>,
+    focus: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let saved_id = saved.as_ref().map(|(id, _, _)| id.clone());
+    let existing = workspace.items_of_type::<ApiRequestView>(cx).find(|view| {
+        let view = view.read(cx);
+        view.collection == collection
+            && view.operation_key == operation_key
+            && view.saved_id == saved_id
+    });
+    if let Some(existing) = existing {
+        workspace.activate_item(&existing, true, focus, window, cx);
+        return;
+    }
+    let languages = workspace.app_state().languages.clone();
+    let workspace_handle = workspace.weak_handle();
+    let view = cx.new(|cx| {
+        ApiRequestView::new(
+            workspace_handle,
+            collection,
+            operation_key,
+            saved,
+            languages,
+            window,
+            cx,
+        )
+    });
+    workspace.add_item_to_active_pane(Box::new(view), None, focus, window, cx);
 }

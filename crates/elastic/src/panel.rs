@@ -270,6 +270,10 @@ impl ElasticPanel {
         self.active.as_ref()
     }
 
+    pub(crate) fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+
     pub fn session(&self) -> Option<Arc<Session>> {
         match &self.active.as_ref()?.state {
             ActiveState::Connected(session) => Some(session.clone()),
@@ -1085,13 +1089,9 @@ impl ElasticPanel {
                                         Color::Accent.color(cx).opacity(0.12)
                                     })
                                     .child(
-                                        Icon::new(IconName::LogSearch)
-                                            .size(IconSize::Small)
-                                            .color(if failed {
-                                                Color::Error
-                                            } else {
-                                                Color::Accent
-                                            }),
+                                        Icon::new(IconName::LogSearch).size(IconSize::Small).color(
+                                            if failed { Color::Error } else { Color::Accent },
+                                        ),
                                     ),
                             )
                             .child(
