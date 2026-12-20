@@ -724,6 +724,30 @@ fn describe_cloudwatch_mention(
 pub const DATABASE_QUERY_TOOL: &str = "database_query";
 pub const DATABASE_WRITE_QUERY_TOOL: &str = "database_write_query";
 
+pub const DATABASE_CONNECTIONS_TOOL: &str = "database_connections";
+
+/// A saved connection of the project or the profile, as `database_connections` lists it without
+/// the Banco dock open.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DatabaseConnectionOption {
+    pub id: String,
+    pub name: String,
+    pub database: String,
+    /// `host:port`.
+    pub address: String,
+    /// `local`, `dev`, `staging` or `prod`.
+    pub environment: String,
+    pub read_only: bool,
+    /// Saved in `.asylum/db/connections.json` rather than only in this profile.
+    pub in_project: bool,
+    pub last_used: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DatabaseConnectionsResult {
+    pub connections: Vec<DatabaseConnectionOption>,
+}
+
 /// The connection a database tool ran against, as the thread shows it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DatabaseConnectionInfo {

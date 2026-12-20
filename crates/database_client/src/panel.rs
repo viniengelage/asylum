@@ -1966,7 +1966,7 @@ async fn list_queries(fs: &dyn Fs, root: &Path) -> Vec<PathBuf> {
     paths
 }
 
-fn last_used_key(root: &Path) -> String {
+pub(crate) fn last_used_key(root: &Path) -> String {
     format!("database_client-last-used-{}", root.display())
 }
 

@@ -313,5 +313,6 @@
   "toolkit.name": "Banco de dados",
   "toolkit.query_title": "Consultou o banco",
   "toolkit.short_name": "Banco",
-  "toolkit.write_query_title": "Escreveu a query"
+  "toolkit.write_query_title": "Escreveu a query",
+  "toolkit.connections_title": "Leu as conexões"
 }

@@ -66,21 +66,25 @@ fn find<'a>(relations: &'a [Relation], name: &str) -> Option<&'a Relation> {
     }
 }
 
+/// Opens and connects the Banco dock when it isn't, like `database_query`, then describes the
+/// catalog of its connection.
 pub fn describe_for_agent(
     project: Entity<Project>,
     table: Option<String>,
     cx: &mut App,
 ) -> Task<anyhow::Result<String>> {
-    let panel = cx
-        .try_global::<PanelRegistry>()
-        .and_then(|registry| registry.0.get(&project.entity_id()).cloned())
-        .and_then(|panel| panel.upgrade());
-    let Some(panel) = panel else {
-        return Task::ready(Err(anyhow!(
-            "The Banco panel isn't open in this project. Ask the user to open it and connect to a \
-             database."
-        )));
-    };
+    let panel = crate::agent_toolkit::connected_panel(project, None, cx);
+    cx.spawn(async move |cx| {
+        let panel = panel.await?;
+        cx.update(|cx| describe_connected(&panel, table, cx)).await
+    })
+}
+
+fn describe_connected(
+    panel: &Entity<DatabasePanel>,
+    table: Option<String>,
+    cx: &mut App,
+) -> Task<anyhow::Result<String>> {
     let panel = panel.read(cx);
     let Some(active) = panel.active() else {
         return Task::ready(Err(anyhow!(
